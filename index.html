@@ -1,0 +1,394 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Tuition Studio — Paper Generator & Grader</title>
+  <!-- jsPDF for direct PDF generation without Print dialog -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+  <style>
+    :root { --bg:#0f172a; --card:#1e293b; --text:#f8fafc; --muted:#94a3b8; --accent:#38bdf8; --ok:#22c55e; --warn:#f59e0b; }
+    *{box-sizing:border-box;font-family:system-ui,-apple-system,sans-serif}
+    body{margin:0;background:var(--bg);color:var(--text);padding:16px}
+    .wrap{max-width:960px;margin:0 auto}
+    .tabs{display:flex;gap:8px;margin-bottom:14px}
+    .tab{padding:10px 16px;border:0;border-radius:10px;background:var(--card);color:var(--text);cursor:pointer;font-weight:600}
+    .tab.active{background:var(--accent);color:#04101b}
+    .card{background:var(--card);border-radius:14px;padding:16px;margin-bottom:14px}
+    .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px}
+    label{display:block;font-size:12px;color:var(--muted);margin-bottom:4px}
+    input,select,textarea,button{width:100%;padding:9px 10px;border-radius:8px;border:1px solid #334155;background:#0b1220;color:var(--text)}
+    button.primary{background:var(--accent);color:#04101b;border:0;font-weight:700;cursor:pointer;margin-top:10px}
+    button.secondary{background:#334155;color:var(--text);border:0;font-weight:600;cursor:pointer;margin-top:10px}
+    button.success{background:var(--ok);color:#04101b;border:0;font-weight:700;cursor:pointer;margin-top:10px}
+    .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+    .out{white-space:pre-wrap;background:#060b14;padding:12px;border-radius:10px;border:1px solid #1e293b;min-height:140px}
+    .status{font-size:13px;color:var(--ok);margin-top:8px}
+    .hidden{display:none}
+    .thumb{width:84px;height:84px;object-fit:cover;border-radius:8px;border:1px solid #334155}
+    .btn-row{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:8px}
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <h2>Tuition Studio (Classes 1–12)</h2>
+
+  <div class="card">
+    <div class="grid">
+      <div>
+        <label>Tuition Title (PDF Header)</label>
+        <input id="tuitionTitle" type="text" placeholder="e.g. Bright Future Tuition Centre" />
+      </div>
+      <div>
+        <label>API Key 1 (Primary)</label>
+        <input id="key1" type="password" placeholder="Paste Gemini Key 1" />
+      </div>
+      <div>
+        <label>API Key 2 (Backup / Rotation)</label>
+        <input id="key2" type="password" placeholder="Paste Gemini Key 2" />
+      </div>
+      <div>
+        <label>Model</label>
+        <input id="model" type="text" value="gemini-2.5-flash" />
+      </div>
+    </div>
+    <div class="status" id="keyStatus">Active slot: Key 1 (auto-rotates to Key 2 on 429/error)</div>
+  </div>
+
+  <div class="tabs">
+    <button class="tab active" type="button" data-tab="gen">Question Paper Generator</button>
+    <button class="tab" type="button" data-tab="grade">Answer Sheet Correction</button>
+  </div>
+
+  <!-- TAB 1: PAPER GENERATOR -->
+  <section id="tab-gen" class="card">
+    <div class="grid">
+      <div>
+        <label>Grade (1–12)</label>
+        <select id="grade"></select>
+      </div>
+      <div>
+        <label>Subject</label>
+        <select id="subject"></select>
+      </div>
+      <div>
+        <label>Chapter (Number & Name)</label>
+        <input id="chapter" type="text" placeholder="e.g. Ch 1 - Number Systems" />
+      </div>
+      <div>
+        <label>Total Marks</label>
+        <input id="totalMarks" type="number" value="50" min="1" />
+      </div>
+    </div>
+
+    <div class="grid" style="margin-top:10px">
+      <div><label>1 Mark Count (Default)</label><input id="m1" type="number" value="10" min="0" /></div>
+      <div><label>2 Marks Count (Default)</label><input id="m2" type="number" value="5" min="0" /></div>
+      <div><label>3 Marks Count (Default)</label><input id="m3" type="number" value="5" min="0" /></div>
+      <div><label>5 Marks Count (Default)</label><input id="m5" type="number" value="3" min="0" /></div>
+    </div>
+
+    <div class="row" style="margin-top:10px">
+      <input id="customToggle" type="checkbox" style="width:auto" />
+      <label for="customToggle" style="margin:0">Customize extra / custom mark sections</label>
+    </div>
+
+    <div id="customBox" class="hidden" style="margin-top:8px">
+      <label>Custom Marks Note (e.g. 2x 4-mark case study, 1x 8-mark essay)</label>
+      <input id="customNote" type="text" placeholder="Optional custom instructions" />
+    </div>
+
+    <button class="primary" id="btnGenerate" type="button">Generate Question Paper</button>
+
+    <div class="btn-row">
+      <button class="success" id="btnSavePdf" type="button">Save as PDF</button>
+      <button class="secondary" id="btnOpenPdf" type="button">Open PDF Directly</button>
+    </div>
+
+    <div class="status" id="genStatus"></div>
+    <div class="out" id="genOut" style="margin-top:10px"></div>
+  </section>
+
+  <!-- TAB 2: ANSWER SHEET CORRECTION -->
+  <section id="tab-grade" class="card hidden">
+    <div class="grid">
+      <div>
+        <label>Student / Batch Label</label>
+        <input id="studentInfo" type="text" placeholder="e.g. 9-D / Maths Test" />
+      </div>
+      <div>
+        <label>Select Scanned/Captured Images (1–3 at a time)</label>
+        <input id="sheetInput" type="file" accept="image/*" multiple />
+      </div>
+    </div>
+
+    <div class="row" id="previewRow" style="margin-top:10px"></div>
+    <button class="primary" id="btnGrade" type="button">Grade Queued Sheets (Sequential)</button>
+    <div class="btn-row">
+      <button class="success" id="btnGradeSavePdf" type="button">Save Result PDF</button>
+      <button class="secondary" id="btnGradeOpenPdf" type="button">Open Result PDF</button>
+    </div>
+    <div class="status" id="gradeStatus"></div>
+    <div class="out" id="gradeOut" style="margin-top:10px"></div>
+  </section>
+</div>
+
+<script>
+const SUBJECTS_BY_GRADE = {
+  "9": ["Mathematics","Science","Social Science","English","Tamil","IT (402)"],
+  "10": ["Mathematics","Science","Social Science","English","Tamil"],
+  "11": ["Physics","Chemistry","Mathematics","Biology","Computer Science","English","Tamil"],
+  "12": ["Physics","Chemistry","Mathematics","Biology","Computer Science","English","Tamil"]
+};
+const DEFAULT_SUBJECTS = ["English","Tamil","Mathematics","EVS / Science","Social Studies"];
+
+const gradeSel = document.getElementById("grade");
+const subjSel = document.getElementById("subject");
+for (let g = 1; g <= 12; g++) {
+  const opt = document.createElement("option");
+  opt.value = String(g);
+  opt.textContent = `Class ${g}`;
+  if (g === 9) opt.selected = true;
+  gradeSel.appendChild(opt);
+}
+function renderSubjects() {
+  const list = SUBJECTS_BY_GRADE[gradeSel.value] || DEFAULT_SUBJECTS;
+  subjSel.innerHTML = list.map(s => `<option value="${s}">${s}</option>`).join("");
+}
+gradeSel.addEventListener("change", renderSubjects);
+renderSubjects();
+
+// Tabs
+document.querySelectorAll(".tab").forEach(btn => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll(".tab").forEach(b => b.classList.remove("active"));
+    btn.classList.add("active");
+    const target = btn.dataset.tab;
+    document.getElementById("tab-gen").classList.toggle("hidden", target !== "gen");
+    document.getElementById("tab-grade").classList.toggle("hidden", target !== "grade");
+  });
+});
+
+// Customize toggle
+const customToggle = document.getElementById("customToggle");
+customToggle.addEventListener("change", () => {
+  document.getElementById("customBox").classList.toggle("hidden", !customToggle.checked);
+});
+
+// Direct PDF Builder (No Print Dialog)
+function buildPdf(titleText, subHeader, bodyText, fileName, mode) {
+  if (!bodyText || !bodyText.trim()) {
+    alert("Nothing to export yet. Generate or grade first.");
+    return;
+  }
+  const { jsPDF } = window.jspdf;
+  const doc = new jsPDF({ unit: "pt", format: "a4" });
+  const margin = 40;
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const maxWidth = pageWidth - margin * 2;
+  let y = 50;
+
+  // Tuition Title Header
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(16);
+  doc.text(titleText || "Tuition Centre", pageWidth / 2, y, { align: "center" });
+  y += 20;
+
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(11);
+  doc.text(subHeader, pageWidth / 2, y, { align: "center" });
+  y += 12;
+
+  doc.setLineWidth(0.75);
+  doc.line(margin, y, pageWidth - margin, y);
+  y += 22;
+
+  // Body Text with automatic page breaks
+  doc.setFontSize(11);
+  const lines = doc.splitTextToSize(bodyText, maxWidth);
+  const lineHeight = 16;
+
+  for (const line of lines) {
+    if (y + lineHeight > pageHeight - margin) {
+      doc.addPage();
+      y = margin;
+    }
+    doc.text(line, margin, y);
+    y += lineHeight;
+  }
+
+  if (mode === "open") {
+    const blobUrl = doc.output("bloburl");
+    window.open(blobUrl, "_blank");
+  } else {
+    doc.save(fileName);
+  }
+}
+
+document.getElementById("btnSavePdf").addEventListener("click", () => {
+  const t = document.getElementById("tuitionTitle").value.trim() || "Tuition Centre";
+  const sub = `Class ${gradeSel.value}  |  ${subjSel.value}  |  ${document.getElementById("chapter").value || "General"}  |  Marks: ${document.getElementById("totalMarks").value}`;
+  const fname = `Class${gradeSel.value}_${subjSel.value}_Paper.pdf`.replace(/\s+/g, "_");
+  buildPdf(t, sub, document.getElementById("genOut").textContent, fname, "save");
+});
+
+document.getElementById("btnOpenPdf").addEventListener("click", () => {
+  const t = document.getElementById("tuitionTitle").value.trim() || "Tuition Centre";
+  const sub = `Class ${gradeSel.value}  |  ${subjSel.value}  |  ${document.getElementById("chapter").value || "General"}  |  Marks: ${document.getElementById("totalMarks").value}`;
+  buildPdf(t, sub, document.getElementById("genOut").textContent, "Paper.pdf", "open");
+});
+
+document.getElementById("btnGradeSavePdf").addEventListener("click", () => {
+  const t = document.getElementById("tuitionTitle").value.trim() || "Tuition Centre";
+  const stu = document.getElementById("studentInfo").value.trim() || "Student";
+  const sub = `Answer Sheet Correction  |  ${stu}  |  Class ${gradeSel.value} ${subjSel.value}`;
+  const fname = `${stu}_Result.pdf`.replace(/\s+/g, "_");
+  buildPdf(t, sub, document.getElementById("gradeOut").textContent, fname, "save");
+});
+
+document.getElementById("btnGradeOpenPdf").addEventListener("click", () => {
+  const t = document.getElementById("tuitionTitle").value.trim() || "Tuition Centre";
+  const stu = document.getElementById("studentInfo").value.trim() || "Student";
+  const sub = `Answer Sheet Correction  |  ${stu}  |  Class ${gradeSel.value} ${subjSel.value}`;
+  buildPdf(t, sub, document.getElementById("gradeOut").textContent, "Result.pdf", "open");
+});
+
+// IndexedDB for queued images
+let db;
+const idbReq = indexedDB.open("TuitionQueueDB", 1);
+idbReq.onupgradeneeded = e => {
+  const d = e.target.result;
+  if (!d.objectStoreNames.contains("sheets")) d.createObjectStore("sheets", { keyPath: "id", autoIncrement: true });
+};
+idbReq.onsuccess = e => { db = e.target.result; refreshThumbs(); };
+
+const sheetInput = document.getElementById("sheetInput");
+sheetInput.addEventListener("change", async () => {
+  if (!db || !sheetInput.files.length) return;
+  const tx = db.transaction("sheets", "readwrite");
+  const store = tx.objectStore("sheets");
+  for (const file of sheetInput.files) {
+    store.add({ name: file.name, blob: file, createdAt: Date.now() });
+  }
+  tx.oncomplete = () => { sheetInput.value = ""; refreshThumbs(); };
+});
+
+function refreshThumbs() {
+  if (!db) return;
+  const row = document.getElementById("previewRow");
+  row.innerHTML = "";
+  const tx = db.transaction("sheets", "readonly");
+  tx.objectStore("sheets").getAll().onsuccess = e => {
+    for (const item of e.target.result) {
+      const img = document.createElement("img");
+      img.className = "thumb";
+      img.src = URL.createObjectURL(item.blob);
+      img.title = item.name;
+      row.appendChild(img);
+    }
+  };
+}
+
+// 2-Key Rotation Gemini Caller
+let keyIndex = 0;
+function getKeys() {
+  const k1 = document.getElementById("key1").value.trim();
+  const k2 = document.getElementById("key2").value.trim();
+  return [k1, k2].filter(Boolean);
+}
+
+async function callGeminiWithRotation(parts) {
+  const keys = getKeys();
+  if (!keys.length) throw new Error("Enter at least one Gemini API key above.");
+  const model = document.getElementById("model").value.trim() || "gemini-2.5-flash";
+
+  for (let attempt = 0; attempt < keys.length; attempt++) {
+    const idx = (keyIndex + attempt) % keys.length;
+    const apiKey = keys[idx];
+    document.getElementById("keyStatus").textContent = `Trying Key ${idx + 1}...`;
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ contents: [{ parts }] })
+    });
+    if (res.ok) {
+      keyIndex = idx;
+      document.getElementById("keyStatus").textContent = `Active slot: Key ${idx + 1} (OK)`;
+      const data = await res.json();
+      return data?.candidates?.[0]?.content?.parts?.map(p => p.text || "").join("") || "";
+    }
+    if (res.status === 429 || res.status >= 500) continue;
+    const errText = await res.text();
+    throw new Error(`HTTP ${res.status}: ${errText}`);
+  }
+  throw new Error("Both API keys failed or hit rate limits.");
+}
+
+// Generate Paper
+document.getElementById("btnGenerate").addEventListener("click", async () => {
+  const tuitionTitle = document.getElementById("tuitionTitle").value.trim() || "Tuition Centre";
+  const totalMarks = Number(document.getElementById("totalMarks").value || 0);
+  const m1 = Number(document.getElementById("m1").value || 0);
+  const m2 = Number(document.getElementById("m2").value || 0);
+  const m3 = Number(document.getElementById("m3").value || 0);
+  const m5 = Number(document.getElementById("m5").value || 0);
+  const sum = m1*1 + m2*2 + m3*3 + m5*5;
+
+  const customNote = customToggle.checked ? document.getElementById("customNote").value.trim() : "";
+  const prompt = [
+    `Create a clean tuition question paper for "${tuitionTitle}", Class ${gradeSel.value}, Subject: ${subjSel.value}, Chapter: ${document.getElementById("chapter").value || "General"}.`,
+    `Target Total Marks: ${totalMarks}.`,
+    `Default breakdown: 1-mark (${m1}), 2-mark (${m2}), 3-mark (${m3}), 5-mark (${m5}) [base sum=${sum}].`,
+    customNote ? `Customizations requested: ${customNote}. Balance marks cleanly to match ${totalMarks}.` : "Stick to the default breakdown.",
+    `Return clean plain text without markdown asterisks so it formats neatly in PDF.`
+  ].join("\n");
+
+  const status = document.getElementById("genStatus");
+  status.textContent = "Generating...";
+  try {
+    const text = await callGeminiWithRotation([{ text: prompt }]);
+    document.getElementById("genOut").textContent = text;
+    status.textContent = "Done. Click Save as PDF or Open PDF Directly.";
+  } catch (err) {
+    status.textContent = err.message;
+  }
+});
+
+// Grade Queued Sheets sequentially
+function blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result).split(",")[1]);
+    r.onerror = reject;
+    r.readAsDataURL(blob);
+  });
+}
+
+document.getElementById("btnGrade").addEventListener("click", async () => {
+  if (!db) return;
+  const status = document.getElementById("gradeStatus");
+  const out = document.getElementById("gradeOut");
+  out.textContent = "";
+
+  const tx = db.transaction("sheets", "readonly");
+  const items = await new Promise(res => { tx.objectStore("sheets").getAll().onsuccess = e => res(e.target.result); });
+  if (!items.length) { status.textContent = "No queued sheets."; return; }
+
+  const student = document.getElementById("studentInfo").value.trim() || "Student";
+  for (let i = 0; i < items.length; i++) {
+    status.textContent = `Grading page ${i + 1} of ${items.length}...`;
+    const b64 = await blobToBase64(items[i].blob);
+    const mime = items[i].blob.type || "image/jpeg";
+    const text = await callGeminiWithRotation([
+      { text: `Grade this answer sheet for ${student} (Class ${gradeSel.value}, ${subjSel.value}). List errors, correct answers, marks, and brief English feedback in clean plain text.` },
+      { inlineData: { mimeType: mime, data: b64 } }
+    ]);
+    out.textContent += `--- Page ${i + 1} (${items[i].name}) ---\n${text}\n\n`;
+  }
+  status.textContent = "All queued pages graded. Save/Open PDF above.";
+});
+</script>
+</body>
+</html>
