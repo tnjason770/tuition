@@ -111,14 +111,16 @@
 
   <!-- TAB 2: ANSWER SHEET CORRECTION -->
   <section id="tab-grade" class="card hidden">
+    <div class="status" style="margin-bottom:10px">Question paper, answer key, and student photos you upload are sent to Google Gemini for analysis using your API key.</div>
     <div class="grid">
       <div>
         <label>Student / Batch Label</label>
         <input id="studentInfo" type="text" placeholder="e.g. 9-D / Maths Test" />
       </div>
       <div>
-        <label>Select Scanned/Captured Images (1–3 at a time)</label>
+        <label>Student Answer Sheet Photos (choose or take photos; multiple pages allowed)</label>
         <input id="sheetInput" type="file" accept="image/*" multiple />
+        <div class="status">The student name above is saved with each photo batch. Change it before adding another student.</div>
       </div>
     </div>
 
