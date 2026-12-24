@@ -122,6 +122,27 @@
       </div>
     </div>
 
+    <div class="grid" style="margin-top:10px">
+      <div>
+        <label>Question Paper Images (optional, multiple pages allowed)</label>
+        <input id="questionInput" type="file" accept="image/*" multiple />
+        <div class="status">These reference pages will be used for every queued student sheet.</div>
+        <div class="row" id="questionPreview" style="margin-top:8px"></div>
+      </div>
+      <div>
+        <label>Answer Key Images (optional)</label>
+        <input id="answerKeyInput" type="file" accept="image/*" multiple />
+        <div class="status">Upload a key, or generate a draft from the question paper below.</div>
+        <div class="row" id="answerKeyPreview" style="margin-top:8px"></div>
+      </div>
+    </div>
+    <div style="margin-top:10px">
+      <label for="answerKeyText">Typed or generated answer key (optional — review before marking)</label>
+      <textarea id="answerKeyText" rows="5" placeholder="Generate a draft below or paste an answer key here."></textarea>
+      <button class="secondary" id="btnGenerateKey" type="button">Generate Answer Key from Question Paper</button>
+      <div class="status" id="answerKeyStatus"></div>
+    </div>
+
     <div class="row" id="previewRow" style="margin-top:10px"></div>
     <button class="primary" id="btnGrade" type="button">Grade Queued Sheets (Sequential)</button>
     <div class="btn-row">
@@ -269,7 +290,12 @@ sheetInput.addEventListener("change", async () => {
   const tx = db.transaction("sheets", "readwrite");
   const store = tx.objectStore("sheets");
   for (const file of sheetInput.files) {
-    store.add({ name: file.name, blob: file, createdAt: Date.now() });
+    store.add({
+      name: file.name,
+      student: document.getElementById("studentInfo").value.trim() || "Student",
+      blob: file,
+      createdAt: Date.now()
+    });
   }
   tx.oncomplete = () => { sheetInput.value = ""; refreshThumbs(); };
 });
@@ -284,11 +310,36 @@ function refreshThumbs() {
       const img = document.createElement("img");
       img.className = "thumb";
       img.src = URL.createObjectURL(item.blob);
-      img.title = item.name;
+      img.title = item.student ? `${item.student} — ${item.name}` : item.name;
       row.appendChild(img);
     }
   };
 }
+
+// Reference photos apply to every student sheet in the queue.
+let questionImages = [];
+let answerKeyImages = [];
+
+function renderImageNames(containerId, files, label) {
+  const container = document.getElementById(containerId);
+  container.innerHTML = "";
+  for (const file of files) {
+    const item = document.createElement("span");
+    item.className = "status";
+    item.textContent = `${label}: ${file.name}`;
+    container.appendChild(item);
+  }
+}
+
+document.getElementById("questionInput").addEventListener("change", event => {
+  questionImages = Array.from(event.target.files || []);
+  renderImageNames("questionPreview", questionImages, "Question page");
+});
+
+document.getElementById("answerKeyInput").addEventListener("change", event => {
+  answerKeyImages = Array.from(event.target.files || []);
+  renderImageNames("answerKeyPreview", answerKeyImages, "Answer key page");
+});
 
 // 2-Key Rotation Gemini Caller
 let keyIndex = 0;
@@ -326,6 +377,41 @@ async function callGeminiWithRotation(parts) {
   throw new Error("Both API keys failed or hit rate limits.");
 }
 
+// Convert uploaded reference photos to Gemini image parts.
+async function imageParts(files) {
+  const parts = [];
+  for (const file of files) {
+    parts.push({
+      inlineData: {
+        mimeType: file.type || "image/jpeg",
+        data: await blobToBase64(file)
+      }
+    });
+  }
+  return parts;
+}
+
+// Build a draft answer key from the uploaded question paper.
+document.getElementById("btnGenerateKey").addEventListener("click", async () => {
+  const status = document.getElementById("answerKeyStatus");
+  if (!questionImages.length) {
+    status.textContent = "Upload at least one question paper image first.";
+    return;
+  }
+  status.textContent = "Reading the question paper and drafting an answer key...";
+  try {
+    const parts = [{
+      text: "Read the attached question paper images in page order. Create a complete answer key in English. Number each answer to match the paper, show working for calculations, and include a suggested mark allocation for each question when possible. If any question is unreadable or ambiguous, flag it instead of guessing. Return clean plain text."
+    }];
+    parts.push(...await imageParts(questionImages));
+    const draft = await callGeminiWithRotation(parts);
+    document.getElementById("answerKeyText").value = draft;
+    status.textContent = "Draft ready. Review and correct the answer key before grading.";
+  } catch (err) {
+    status.textContent = err.message;
+  }
+});
+
 // Generate Paper
 document.getElementById("btnGenerate").addEventListener("click", async () => {
   const tuitionTitle = document.getElementById("tuitionTitle").value.trim() || "Tuition Centre";
@@ -342,7 +428,7 @@ document.getElementById("btnGenerate").addEventListener("click", async () => {
     `Target Total Marks: ${totalMarks}.`,
     `Default breakdown: 1-mark (${m1}), 2-mark (${m2}), 3-mark (${m3}), 5-mark (${m5}) [base sum=${sum}].`,
     customNote ? `Customizations requested: ${customNote}. Balance marks cleanly to match ${totalMarks}.` : "Stick to the default breakdown.",
-    `Return clean plain text without markdown asterisks so it formats neatly in PDF.`
+    `Write all questions in English. Return clean plain text without markdown asterisks so it formats neatly in PDF.`
   ].join("\n");
 
   const status = document.getElementById("genStatus");
@@ -376,16 +462,33 @@ document.getElementById("btnGrade").addEventListener("click", async () => {
   const items = await new Promise(res => { tx.objectStore("sheets").getAll().onsuccess = e => res(e.target.result); });
   if (!items.length) { status.textContent = "No queued sheets."; return; }
 
-  const student = document.getElementById("studentInfo").value.trim() || "Student";
   for (let i = 0; i < items.length; i++) {
-    status.textContent = `Grading page ${i + 1} of ${items.length}...`;
-    const b64 = await blobToBase64(items[i].blob);
-    const mime = items[i].blob.type || "image/jpeg";
-    const text = await callGeminiWithRotation([
-      { text: `Grade this answer sheet for ${student} (Class ${gradeSel.value}, ${subjSel.value}). List errors, correct answers, marks, and brief English feedback in clean plain text.` },
-      { inlineData: { mimeType: mime, data: b64 } }
-    ]);
-    out.textContent += `--- Page ${i + 1} (${items[i].name}) ---\n${text}\n\n`;
+    const student = items[i].student || document.getElementById("studentInfo").value.trim() || "Student";
+    status.textContent = `Grading ${student} — page ${i + 1} of ${items.length}...`;
+    const keyText = document.getElementById("answerKeyText").value.trim();
+    const parts = [{
+      text: [
+        `Grade the attached handwritten answer sheet for ${student} (Class ${gradeSel.value}, ${subjSel.value}).`,
+        "Use the uploaded question paper as the source of the questions.",
+        "Use the uploaded or typed answer key when provided. If no answer key is provided but a question paper is attached, solve the questions yourself and use those answers as the key.",
+        "Do not invent missing questions. If text or a student answer is unreadable, label it unclear and do not guess.",
+        "For every question, report the question number, expected answer, student's answer, marks awarded, and a brief reason. Finish with total marks and concise feedback.",
+        "Write the complete result in English and clean plain text."
+      ].join(" ")
+    }];
+    if (questionImages.length) {
+      parts.push({ text: "Reference image(s): question paper, in page order." });
+      parts.push(...await imageParts(questionImages));
+    }
+    if (answerKeyImages.length) {
+      parts.push({ text: "Reference image(s): supplied answer key, in page order." });
+      parts.push(...await imageParts(answerKeyImages));
+    }
+    if (keyText) parts.push({ text: `Typed or generated answer key:\n${keyText}` });
+    parts.push({ text: `Student answer sheet image for ${student}: ${items[i].name}` });
+    parts.push(...await imageParts([items[i].blob]));
+    const text = await callGeminiWithRotation(parts);
+    out.textContent += `--- ${student} — Page ${i + 1} (${items[i].name}) ---\n${text}\n\n`;
   }
   status.textContent = "All queued pages graded. Save/Open PDF above.";
 });
